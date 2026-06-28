@@ -1,0 +1,137 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: A simple webserver using CloudFormation.
+
+Parameters:
+  InstanceType:
+    Type: String
+    Description: EC2 instance type for the web server
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t4g.micro
+      - m7i-flex.large
+      - c7i-flex.large
+    ConstraintDescription: Must be a valid EC2 instance type from the allowed list.
+
+  ProjectName:
+    Type: String
+    Description: Project name used for naming AWS resources
+    ConstraintDescription: Must be a valid project name hosted in S3.
+
+  BucketName:
+    Description: The source bucket name
+    Type: String
+    ConstraintDescription: Must be a valid owned bucket.
+
+Mappings:
+  RegionArchAMI:
+    ca-central-1:
+      HVM64: ami-07246e6c19fa83a30
+    us-east-1:
+      HVM64: ami-00948338a4aeec604
+    us-east-2:
+      HVM64: ami-08e3f17ecdd66f6c8
+
+Resources:
+  WebServerKeyPair:
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyName: new-simple-webserver-key
+
+  WebServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Path: /
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Policies:
+        - PolicyName: ReadOnly-S3
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:Get*
+                  - s3:List*
+                Resource: '*'
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  WebServerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Path: /
+      Roles:
+        - !Ref WebServerRole
+
+  WebServerInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      SecurityGroupIds:
+        - !Ref WebServerSecurityGroup
+      KeyName: !Ref WebServerKeyPair
+      ImageId: !FindInMap
+        - RegionArchAMI
+        - !Ref AWS::Region
+        - HVM64
+      IamInstanceProfile: !Ref WebServerInstanceProfile
+      UserData: 
+        Fn::Base64: !Sub |
+          #!/bin/bash -ex
+          dnf update -y
+          sudo dnf install nginx -y
+          sudo systemctl start nginx
+          aws s3 sync s3://${BucketName}/${ProjectName} /usr/share/nginx/html
+
+  WebServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Enable SSH Access
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+Outputs:
+  InstanceId:
+    Description: InstanceId of webserver ec2
+    Value: !Ref WebServerInstance
+  
+  AZ:
+    Description: Availability zone for ec2 instance
+    Value: !GetAtt
+      - WebServerInstance
+      - PublicDnsName
+  
+  PublicIP:
+    Description: Public ip of the webserver
+    Value: !GetAtt
+      - WebServerInstance
+      - PublicIp
+
+  KeyPairName:
+    Description: Name of the created EC2 key pair
+    Value: !Ref WebServerKeyPair
+
+  KeyPairId:
+    Description: ID of the created EC2 key pair
+    Value: !GetAtt WebServerKeyPair.KeyPairId
+
+  PrivateKeySSMParameter:
+    Description: SSM Parameter Store path where the private key is stored
+    Value: !Sub "/ec2/keypair/${WebServerKeyPair.KeyPairId}"
